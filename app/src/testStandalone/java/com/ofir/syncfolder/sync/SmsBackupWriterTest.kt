@@ -45,16 +45,40 @@ class SmsBackupWriterTest {
         assertEquals(412, header.getInt("messageCount"))
     }
 
-    @Test fun fileNamesAreOnePerMonthPerInstallation() {
-        assertEquals("sms-install-a-2026-09.ndjson", SmsBackupWriter.fileName("install-a", "2026-09"))
+    @Test fun fileNamesUseTheNumberAndMonth() {
+        assertEquals("sms-0501234567-2026-09.ndjson", SmsBackupWriter.fileName("0501234567", "2026-09"))
+        assertEquals("sms-+972501234567-2026-09.ndjson", SmsBackupWriter.fileName("+972501234567", "2026-09"))
         assertNotEquals(
-            SmsBackupWriter.fileName("install-a", "2026-09"),
-            SmsBackupWriter.fileName("install-a", "2026-10")
+            SmsBackupWriter.fileName("0501234567", "2026-09"),
+            SmsBackupWriter.fileName("0501234567", "2026-10")
         )
         assertNotEquals(
-            SmsBackupWriter.fileName("install-a", "2026-09"),
-            SmsBackupWriter.fileName("install-b", "2026-09")
+            SmsBackupWriter.fileName("0501234567", "2026-09"),
+            SmsBackupWriter.fileName("0507654321", "2026-09")
         )
+    }
+
+    @Test fun textAndMissingAddressesHaveDistinctNames() {
+        val month = "2026-09"
+        assertEquals("sms-Bank-2026-09.ndjson", SmsBackupWriter.fileName("Bank", month))
+        assertEquals("sms-~unknown-2026-09.ndjson", SmsBackupWriter.fileName(null, month))
+        assertEquals(SmsBackupWriter.fileName(null, month), SmsBackupWriter.fileName("  ", month))
+        assertNotEquals(SmsBackupWriter.fileName(null, month), SmsBackupWriter.fileName("~unknown", month))
+        assertEquals("sms-Bank%2FIL-2026-09.ndjson", SmsBackupWriter.fileName("Bank/IL", month))
+        assertNotEquals(SmsBackupWriter.fileName("Bank/IL", month), SmsBackupWriter.fileName("Bank%2FIL", month))
+    }
+
+    @Test fun aUuidShapedSenderCannotOverwriteAnOlderMonthlyBackup() {
+        val oldId = "103da4ed-97f3-433a-9eda-532254dc6b2c"
+        assertNotEquals("sms-$oldId-2026-09.ndjson", SmsBackupWriter.fileName(oldId, "2026-09"))
+    }
+
+    @Test fun veryLongSendersWithTheSamePrefixHaveDifferentBoundedNames() {
+        val prefix = "abc".repeat(80)
+        val first = SmsBackupWriter.fileName(prefix + "1", "2026-09")
+        val second = SmsBackupWriter.fileName(prefix + "2", "2026-09")
+        assertTrue(first.length < 150)
+        assertNotEquals(first, second)
     }
 
     @Test fun messagesBucketByLocalCalendarMonth() {

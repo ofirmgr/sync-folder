@@ -111,23 +111,25 @@ default SMS app, battery optimization, or Android system settings.
    SMS backup, normally about every 15 minutes (Android may delay it). SMS runs in
    a separate worker so it cannot block folder uploads; a backup already pending or
    running continues without being restarted.
-3. In Drive, open **Sync Folder SMS / sms-<installation UUID>-<YYYY-MM>.ndjson**.
+3. In Drive, open **Sync Folder SMS** and look for a file such as `sms-0501234567-2026-11.ndjson`.
 
-Each backup writes one UTF-8 NDJSON file per calendar month, covering every SMS
-exposed by Android: inbox, sent, drafts, outbox, failed, and queued messages. The
-first line carries `schemaVersion: 3`, the month, and the message count; each
+Each backup writes one UTF-8 NDJSON file per SMS address and calendar month, covering
+every SMS exposed by Android: inbox, sent, drafts, outbox, failed, and queued messages.
+The file name uses the phone number or sender supplied by Android. Messages with no
+address go into a separate file for their month. The first line carries
+`schemaVersion: 3`, the month, and the message count. Each
 following line is a single `message` object with the message body, address, original
 timestamps in milliseconds since Unix epoch, type/status, thread ID, SIM subscription
 ID, and other provider metadata. Messages are bucketed by your device's local time
 zone. Folder date and extension filters do not apply to SMS. Messages are encoded one
 at a time in memory; no temporary SMS export is stored on disk.
 
-Only months whose contents changed are re-uploaded, so the first backup does the bulk
-of the work and later runs are usually cheap. Progress is saved after each month, so
-an interrupted backup resumes rather than starting over. Messages deleted from the
-phone remain in Drive, and an empty phone history leaves Drive unchanged. Separate
-installations get separate IDs. Files from earlier app versions — including the
-one-file-per-message layout and combined snapshots — are left untouched.
+Later syncs update the files whose message counts or highest message IDs changed.
+Progress is saved after each file so an interrupted backup can resume. On upgrade,
+SMS still available on the phone are backed up into the new files. Files from earlier
+app versions, including monthly files with installation IDs, remain in Drive. An
+empty phone history leaves Drive unchanged.
+
 MMS, attachments, RCS, and restoring messages to the phone are not supported. Android may
 restrict or delay access to some messages. Revoked SMS permission produces a sync error;
 allow it again in app settings or turn off SMS backup. Turning off SMS backup does not delete

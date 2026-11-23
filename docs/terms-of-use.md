@@ -17,11 +17,11 @@ the user agrees to them.
 Sync Folder provides one-way uploads of new or changed files from a folder the
 user selects on an Android device to a folder in the user's Google Drive.
 The separately distributed standalone edition can also back up SMS. If enabled
-with SMS permission in that edition, the app uploads each SMS
-available through Android, grouped into one file per calendar month. Later syncs
-update the file for any month whose messages changed. Messages deleted from the
-phone, and files written by earlier versions of the app, remain in Drive until
-manually deleted. MMS, RCS, and message restoration are not supported.
+with SMS permission in that edition, the app uploads each SMS available through
+Android, grouped into one file per phone number or sender and calendar month.
+The phone number or sender appears in the Drive file name. Later syncs can update
+the contents of those files. Files written by earlier versions of the app remain
+in Drive. MMS, RCS, and message restoration are not supported.
 Synchronization can be initiated manually or, if separately enabled by the user,
 approximately every 15 minutes in the background for folder files and enabled SMS
 backup. SMS backup runs in a separate worker on each automatic sync; a pending or

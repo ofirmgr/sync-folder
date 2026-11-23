@@ -29,11 +29,9 @@ data class PrefsData(
 )
 
 /**
- * What has already been backed up for one calendar month. [count] and [maxMessageId]
- * form a cheap fingerprint: if either differs from the provider's current view of
- * that month, the month is rebuilt and re-uploaded.
+ * The Drive ID and message fingerprint of one SMS backup file.
  */
-data class SmsMonthState(
+internal data class SmsFileState(
     val fileId: String,
     val count: Int,
     val maxMessageId: Long
@@ -62,38 +60,30 @@ class Prefs(context: Context) {
 
     suspend fun setSmsSync(enabled: Boolean) = ds.edit { it[KEY_SMS_SYNC] = enabled }
 
-    suspend fun smsBackupId(): String {
-        val values = ds.edit {
-            if (it[KEY_SMS_BACKUP_ID] == null) it[KEY_SMS_BACKUP_ID] = java.util.UUID.randomUUID().toString()
-        }
-        return requireNotNull(values[KEY_SMS_BACKUP_ID])
-    }
+    internal suspend fun smsFileState(): Map<String, SmsFileState> =
+        parseSmsFileState(ds.data.first()[KEY_SMS_FILE_STATE])
 
-    /**
-     * Per-month backup state, keyed by "YYYY-MM". Each value records the Drive file
-     * ID plus a fingerprint of the messages already uploaded for that month, so a
-     * run only re-uploads months that actually changed and a cancelled run keeps
-     * every month it finished.
-     */
-    suspend fun smsMonthState(): Map<String, SmsMonthState> =
-        parseMonthState(ds.data.first()[KEY_SMS_MONTH_STATE])
-
-    suspend fun putSmsMonthState(month: String, state: SmsMonthState) {
+    internal suspend fun putSmsFileState(name: String, state: SmsFileState, accountEmail: String?) {
         ds.edit { prefs ->
-            val merged = parseMonthState(prefs[KEY_SMS_MONTH_STATE]).toMutableMap()
-            merged[month] = state
-            prefs[KEY_SMS_MONTH_STATE] = serializeMonthState(merged)
+            if (prefs[KEY_EMAIL] != accountEmail) return@edit
+            val merged = parseSmsFileState(prefs[KEY_SMS_FILE_STATE]).toMutableMap()
+            merged[name] = state
+            prefs[KEY_SMS_FILE_STATE] = serializeSmsFileState(merged)
         }
     }
-
-    suspend fun clearSmsMonthState() = ds.edit { it.remove(KEY_SMS_MONTH_STATE) }
 
     suspend fun smsLegacyFilesCleaned(): Boolean = ds.data.first()[KEY_SMS_LEGACY_CLEANED] ?: false
 
     suspend fun setSmsLegacyFilesCleaned(cleaned: Boolean) =
         ds.edit { it[KEY_SMS_LEGACY_CLEANED] = cleaned }
 
-    suspend fun setAccountEmail(email: String) = ds.edit { it[KEY_EMAIL] = email }
+    suspend fun setAccountEmail(email: String) = ds.edit {
+        if (it[KEY_EMAIL] != email) {
+            it.remove(KEY_SMS_FILE_STATE)
+            it.remove(KEY_SMS_MONTH_STATE)
+        }
+        it[KEY_EMAIL] = email
+    }
     suspend fun setTreeUri(uri: String) = ds.edit { it[KEY_TREE_URI] = uri }
     suspend fun setFolderName(name: String) = ds.edit { it[KEY_FOLDER_NAME] = name }
     suspend fun setAutoSync(on: Boolean) = ds.edit { it[KEY_AUTO_SYNC] = on }
@@ -111,9 +101,8 @@ class Prefs(context: Context) {
     suspend fun clearAccount() = ds.edit {
         it.remove(KEY_EMAIL); it.remove(KEY_TOKEN); it.remove(KEY_NEEDS_REAUTH)
         it.remove(KEY_SMS_SYNC)
-        // The per-month Drive file IDs belong to the old account's Drive, so the
-        // next account re-backfills instead of patching files it cannot see.
-        it.remove(KEY_SMS_MONTH_STATE); it.remove(KEY_SMS_LEGACY_CLEANED)
+        // Backup file IDs belong to this account's Drive.
+        it.remove(KEY_SMS_FILE_STATE); it.remove(KEY_SMS_MONTH_STATE); it.remove(KEY_SMS_LEGACY_CLEANED)
     }
     suspend fun clearLegacyAccessToken() = ds.edit { it.remove(KEY_TOKEN) }
 
@@ -122,17 +111,18 @@ class Prefs(context: Context) {
         const val CURRENT_TERMS_VERSION = 1
 
         private val KEY_SMS_SYNC = booleanPreferencesKey("sms_sync")
-        private val KEY_SMS_BACKUP_ID = stringPreferencesKey("sms_backup_id")
+        private val KEY_SMS_FILE_STATE = stringPreferencesKey("sms_file_state")
+        // Kept for account cleanup and rollback to the older monthly format.
         private val KEY_SMS_MONTH_STATE = stringPreferencesKey("sms_month_state")
         private val KEY_SMS_LEGACY_CLEANED = booleanPreferencesKey("sms_legacy_cleaned")
 
-        internal fun parseMonthState(raw: String?): Map<String, SmsMonthState> {
+        internal fun parseSmsFileState(raw: String?): Map<String, SmsFileState> {
             if (raw.isNullOrBlank()) return emptyMap()
             return runCatching {
                 val json = org.json.JSONObject(raw)
                 json.keys().asSequence().associateWith { key ->
                     val entry = json.getJSONObject(key)
-                    SmsMonthState(
+                    SmsFileState(
                         fileId = entry.getString("id"),
                         count = entry.getInt("n"),
                         maxMessageId = entry.getLong("max")
@@ -141,11 +131,11 @@ class Prefs(context: Context) {
             }.getOrDefault(emptyMap())
         }
 
-        internal fun serializeMonthState(state: Map<String, SmsMonthState>): String {
+        internal fun serializeSmsFileState(state: Map<String, SmsFileState>): String {
             val json = org.json.JSONObject()
-            state.forEach { (month, value) ->
+            state.forEach { (name, value) ->
                 json.put(
-                    month,
+                    name,
                     org.json.JSONObject()
                         .put("id", value.fileId)
                         .put("n", value.count)

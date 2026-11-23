@@ -7,7 +7,7 @@ import android.database.Cursor
 import android.provider.Telephony
 import androidx.core.content.ContextCompat
 import com.ofir.syncfolder.data.Prefs
-import com.ofir.syncfolder.data.SmsMonthState
+import com.ofir.syncfolder.data.SmsFileState
 import com.ofir.syncfolder.drive.DriveClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -20,10 +20,10 @@ import java.time.YearMonth
 import java.time.ZoneId
 
 /**
- * Backs up SMS to Drive as one NDJSON file per calendar month.
+ * Backs up SMS to Drive as one NDJSON file per address and calendar month.
  *
- * A cheap (_ID, DATE) scan decides which months changed since the last run, so a
- * cancelled run keeps every month it finished and an unchanged history uploads
+ * A scan without message bodies decides which files changed, so a
+ * cancelled run keeps every file it finished and an unchanged history uploads
  * nothing. No message bodies or numbers are logged.
  */
 object SmsSyncEngine {
@@ -47,58 +47,73 @@ object SmsSyncEngine {
             check(hasPermission(context)) { "SMS access missing — open app settings and allow SMS permission" }
 
             val zone = ZoneId.systemDefault()
-            val live = scanMonths(context, zone)
-            val stored = prefs.smsMonthState()
-            val changed = live.filter { (month, summary) ->
-                val prior = stored[month]
+            val live = scanFiles(context, zone)
+            val stored = prefs.smsFileState()
+            val changed = live.filter { (key, summary) ->
+                val prior = stored[key.fileName()]
                 prior == null || prior.count != summary.count || prior.maxMessageId != summary.maxMessageId
-            }.keys.sorted()
+            }
 
             val total = live.values.sumOf { it.count }
-            val skipped = total - changed.sumOf { live.getValue(it).count }
+            val skipped = total - changed.values.sumOf { it.count }
             if (changed.isEmpty()) return@withContext SyncResult(0, total)
 
-            val drive = DriveClient(accessToken)
-            val backupId = prefs.smsBackupId()
-            var folderId: String? = null
-            var uploaded = 0
-
-            for ((index, month) in changed.withIndex()) {
-                currentCoroutineContext().ensureActive()
+            suspend fun backupStillEnabled(): Boolean {
                 val latest = prefs.snapshot()
-                if (!latest.smsSync || latest.accountEmail != initial.accountEmail) {
-                    return@withContext SyncResult(uploaded, skipped)
-                }
+                if (!latest.smsSync || latest.accountEmail != accountEmail) return false
                 check(hasPermission(context)) { "SMS permission was revoked; backup stopped" }
+                return true
+            }
 
-                val summary = live.getValue(month)
-                onProgress("SMS ${index + 1} of ${changed.size} months ($month)", uploaded, true)
+            val drive = DriveClient(accessToken)
+            var folderId: String? = null
+            var driveFiles: Map<String, String>? = null
+            var uploaded = 0
+            val changedMonths = changed.keys.groupBy { it.month }.toSortedMap()
 
-                val body = buildMonth(context, month, zone) ?: continue
-                val bytes = body.toByteArray(Charsets.UTF_8)
-                val destination = folderId
-                    ?: drive.ensureFolder(DRIVE_FOLDER_NAME, "root").also { folderId = it }
-                val name = SmsBackupWriter.fileName(backupId, month)
+            for ((month, keys) in changedMonths) {
+                currentCoroutineContext().ensureActive()
+                if (!backupStillEnabled()) return@withContext SyncResult(uploaded, skipped)
 
-                val fileId = bytes.inputStream().use { stream ->
-                    drive.uploadFile(
-                        name = name,
-                        parentId = destination,
-                        stream = stream,
-                        mimeType = "application/x-ndjson",
-                        contentLength = bytes.size.toLong(),
-                        lastModifiedMs = summary.maxDateMs,
-                        knownFileId = stored[month]?.fileId
+                val files = buildMonth(context, month, zone, keys.map { it.address }.toSet())
+                for ((address, file) in files) {
+                    currentCoroutineContext().ensureActive()
+                    if (!backupStillEnabled()) return@withContext SyncResult(uploaded, skipped)
+                    onProgress("SMS backup ($month)", uploaded, true)
+
+                    val destination = folderId
+                        ?: drive.ensureFolder(DRIVE_FOLDER_NAME, "root").also { folderId = it }
+                    val name = SmsBackupWriter.fileName(address, month)
+                    val existingId = stored[name]?.fileId ?: run {
+                        // List once for new files and uploads that reached Drive
+                        // before their local checkpoint was saved.
+                        val listed = driveFiles ?: drive.listChildren(destination)
+                            .associate { (id, fileName) -> fileName to id }
+                            .also { driveFiles = it }
+                        listed[name]
+                    }
+                    val summary = file.summary
+                    val bytes = file.encode(month).toByteArray(Charsets.UTF_8)
+                    val fileId = bytes.inputStream().use { stream ->
+                        drive.uploadFile(
+                            name = name,
+                            parentId = destination,
+                            stream = stream,
+                            mimeType = "application/x-ndjson",
+                            contentLength = bytes.size.toLong(),
+                            lastModifiedMs = summary.maxDateMs,
+                            knownFileId = existingId,
+                            lookupExisting = false
+                        )
+                    }
+                    prefs.putSmsFileState(
+                        name,
+                        SmsFileState(fileId = fileId, count = summary.count, maxMessageId = summary.maxMessageId),
+                        accountEmail
                     )
+                    uploaded += summary.count
+                    onProgress("SMS backup ($month)", uploaded, false)
                 }
-
-                // Committed per month: a cancellation after this point never redoes it.
-                prefs.putSmsMonthState(
-                    month,
-                    SmsMonthState(fileId = fileId, count = summary.count, maxMessageId = summary.maxMessageId)
-                )
-                uploaded += summary.count
-                onProgress("SMS ${index + 1} of ${changed.size} months ($month)", uploaded, false)
             }
 
             SyncResult(uploaded, skipped)
@@ -124,52 +139,61 @@ object SmsSyncEngine {
         trashed
     }
 
-    /** Count, newest message date and highest row ID per month — no bodies read. */
-    private fun scanMonths(context: Context, zone: ZoneId): Map<String, MonthSummary> {
+    /** Read the message fingerprints without fetching message bodies. */
+    private fun scanFiles(context: Context, zone: ZoneId): Map<FileKey, FileSummary> {
         val cursor = context.contentResolver.query(
             Telephony.Sms.CONTENT_URI,
-            arrayOf(Telephony.Sms._ID, Telephony.Sms.DATE),
+            arrayOf(Telephony.Sms._ID, Telephony.Sms.DATE, Telephony.Sms.ADDRESS),
             null, null, "${Telephony.Sms._ID} ASC"
         ) ?: throw IOException("Could not read SMS messages; existing Drive backups are unchanged")
 
-        val summaries = mutableMapOf<String, MonthSummary>()
+        val summaries = mutableMapOf<FileKey, FileSummary>()
         cursor.use { rows ->
             val idIdx = rows.getColumnIndexOrThrow(Telephony.Sms._ID)
             val dateIdx = rows.getColumnIndexOrThrow(Telephony.Sms.DATE)
+            val addressIdx = rows.getColumnIndexOrThrow(Telephony.Sms.ADDRESS)
             while (rows.moveToNext()) {
-                val id = rows.getLong(idIdx)
                 val date = if (rows.isNull(dateIdx)) 0L else rows.getLong(dateIdx)
                 val month = SmsBackupWriter.monthOf(date, zone)
-                val current = summaries[month]
-                summaries[month] = MonthSummary(
-                    count = (current?.count ?: 0) + 1,
-                    maxMessageId = maxOf(current?.maxMessageId ?: Long.MIN_VALUE, id),
-                    maxDateMs = maxOf(current?.maxDateMs ?: 0L, date)
-                )
+                val key = FileKey(month, rows.addressAt(addressIdx))
+                summaries.getOrPut(key, ::FileSummary).add(rows.getLong(idIdx), date)
             }
         }
         return summaries
     }
 
-    /** Renders one month as NDJSON: a header line then one line per message. */
-    private fun buildMonth(context: Context, month: String, zone: ZoneId): String? {
+    /** Fetch a month's rows once and build only the files marked for upload. */
+    private fun buildMonth(
+        context: Context,
+        month: String,
+        zone: ZoneId,
+        addresses: Set<String?>
+    ): Map<String?, BackupFile> {
         val bounds = YearMonth.parse(month)
         val start = bounds.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
         val end = bounds.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val dateColumn = Telephony.Sms.DATE
+        val range = "$dateColumn >= ? AND $dateColumn < ?"
+        val where = if (0L in start until end) "($range) OR $dateColumn IS NULL" else range
 
         val cursor = context.contentResolver.query(
             Telephony.Sms.CONTENT_URI,
             COLUMNS,
-            "${Telephony.Sms.DATE} >= ? AND ${Telephony.Sms.DATE} < ?",
+            where,
             arrayOf(start.toString(), end.toString()),
             "${Telephony.Sms._ID} ASC"
         ) ?: throw IOException("Could not read SMS messages; existing Drive backups are unchanged")
 
+        val files = linkedMapOf<String?, BackupFile>()
         return cursor.use { rows ->
-            if (rows.count == 0) return@use null
             val indices = COLUMNS.map { rows.getColumnIndexOrThrow(it) }
-            val out = StringBuilder(SmsBackupWriter.header(month, rows.count)).append('\n')
+            val addressIdx = rows.getColumnIndexOrThrow(Telephony.Sms.ADDRESS)
+            val idIdx = rows.getColumnIndexOrThrow(Telephony.Sms._ID)
+            val dateIdx = rows.getColumnIndexOrThrow(Telephony.Sms.DATE)
             while (rows.moveToNext()) {
+                val address = rows.addressAt(addressIdx)
+                if (address !in addresses) continue
+
                 val message = COLUMNS.indices.associate { i ->
                     COLUMNS[i] to when (rows.getType(indices[i])) {
                         Cursor.FIELD_TYPE_NULL -> null
@@ -177,13 +201,45 @@ object SmsSyncEngine {
                         else -> rows.getString(indices[i])
                     }
                 }
-                out.append(SmsBackupWriter.encode(message)).append('\n')
+                val file = files.getOrPut(address, ::BackupFile)
+                val date = if (rows.isNull(dateIdx)) 0L else rows.getLong(dateIdx)
+                file.summary.add(rows.getLong(idIdx), date)
+                file.messages.append(SmsBackupWriter.encode(message)).append('\n')
             }
-            out.toString()
+            files
         }
     }
 
-    private data class MonthSummary(val count: Int, val maxMessageId: Long, val maxDateMs: Long)
+    private fun Cursor.addressAt(index: Int): String? = getString(index)?.takeUnless { it.isBlank() }
+
+    private data class FileKey(val month: String, val address: String?) {
+        fun fileName(): String = SmsBackupWriter.fileName(address, month)
+    }
+
+    private class FileSummary {
+        var count = 0
+            private set
+        var maxMessageId = Long.MIN_VALUE
+            private set
+        var maxDateMs = 0L
+            private set
+
+        fun add(id: Long, date: Long) {
+            count++
+            maxMessageId = maxOf(maxMessageId, id)
+            maxDateMs = maxOf(maxDateMs, date)
+        }
+    }
+
+    private class BackupFile {
+        val summary = FileSummary()
+        val messages = StringBuilder()
+
+        fun encode(month: String): String = buildString {
+            appendLine(SmsBackupWriter.header(month, summary.count))
+            append(messages)
+        }
+    }
 
     // No time/type filter: includes received, sent, draft, outbox, failed and queued SMS.
     private val COLUMNS = arrayOf(

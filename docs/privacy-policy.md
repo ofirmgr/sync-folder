@@ -57,11 +57,10 @@ analytics SDKs.
 The app stores the selected Google Account email address, selected folder
 reference, synchronization preferences, last synchronization time, and a local
 record of previously synchronized file metadata. This information remains on
-the device. The app also stores the SMS backup preference, a random installation identifier
-used to name the monthly Drive backup files, and, for each backed-up month, the
-Drive file identifier and a count of the messages already uploaded so an
-interrupted backup can resume. Each SMS is encoded in memory for upload; no
-temporary SMS export is stored on disk.
+the device. The app also stores the SMS backup preference and each backup file's
+name, Drive file identifier, message count, and highest message ID so an interrupted
+backup can resume. The app encodes each SMS in memory for upload and creates no
+temporary SMS export on disk.
 
 ## Data retention and deletion
 
@@ -71,11 +70,10 @@ settings and synchronization records. Files already uploaded to Google Drive
 remain in the user's Drive until the user deletes them there.
 
 Disabling SMS backup stops future SMS uploads but leaves Drive backups in place.
-Messages are stored in one file per calendar month and updated on later syncs.
-Messages deleted from the phone remain in Drive until the user deletes their backup
-files. Files written by earlier versions of the app, including per-message files and
-combined snapshots, are also retained. Android SMS permission can be revoked in app
-settings.
+The app creates one backup file per phone number or sender and calendar month.
+The phone number or sender appears in the file name in Google Drive. Later syncs
+can update the contents of those files. Backup files written by earlier versions
+remain in Drive. Android SMS permission can be revoked in app settings.
 
 Users can revoke Sync Folder's Google Account access from their Google Account
 security settings.

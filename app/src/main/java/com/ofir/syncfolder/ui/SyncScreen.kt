@@ -315,9 +315,9 @@ fun SyncScreen(viewModel: SyncViewModel) {
                 Text(
                     "Sync Folder will read all available SMS, including message text, phone numbers, " +
                         "dates, and status, and upload them directly to your signed-in Google Drive account. " +
-                        "Auto Sync also uploads while the app is closed. SMS backups are saved in one " +
-                        "file per calendar month and updated on later syncs. Messages deleted from the phone remain " +
-                        "in Drive. MMS and RCS are not included. You can turn this off at any " +
+                        "Auto Sync also uploads while the app is closed. Each backup file covers one phone number " +
+                        "or sender and one calendar month. The number or sender appears in the Drive file name. " +
+                        "MMS and RCS are not included. You can turn this off at any " +
                         "time; existing Drive backups remain.",
                     modifier = Modifier.verticalScroll(rememberScrollState())
                 )

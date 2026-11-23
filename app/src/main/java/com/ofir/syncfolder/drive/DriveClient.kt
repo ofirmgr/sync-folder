@@ -61,6 +61,7 @@ class DriveClient(private val accessToken: String) {
      * Pass [knownFileId] when the caller already tracks the Drive ID to skip the
      * name lookup — one round-trip per upload instead of two. A stale ID (the file
      * was removed in Drive) falls back to creating it again.
+     * Set [lookupExisting] to false if the caller has already looked up the name.
      */
     suspend fun uploadFile(
         name: String,
@@ -69,9 +70,10 @@ class DriveClient(private val accessToken: String) {
         mimeType: String,
         contentLength: Long,
         lastModifiedMs: Long,
-        knownFileId: String? = null
+        knownFileId: String? = null,
+        lookupExisting: Boolean = true
     ): String {
-        val existingId = knownFileId ?: findFileId(name, parentId)
+        val existingId = knownFileId ?: if (lookupExisting) findFileId(name, parentId) else null
 
         fun meta(isCreate: Boolean) = JSONObject().apply {
             put("name", name)

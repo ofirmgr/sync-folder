@@ -15,12 +15,15 @@
 - Interval values, Xiaomi state, entry counts, test outcomes, and device permissions are snapshots,
   not project memory. Verify live.
 
-- SMS backup (2026-09-22, `SmsSyncEngine.kt`, `SmsBackupWriter.kt`, `SmsSyncWorker.kt`):
-  opt-in `sms_sync` plus READ_SMS; SMS-only work is supported. One NDJSON file per
-  calendar month, `Sync Folder SMS/sms-<installation UUID>-<YYYY-MM>.ndjson`
-  (`schemaVersion: 3`): a header line then one `message` object per line, bucketed by
-  the device's local zone. Deleted phone messages and legacy files remain in Drive;
-  no automatic deletion or restore. Folder filters and Room records do not apply.
+- SMS backup (2026-11-23, `SmsSyncEngine.kt`, `SmsBackupWriter.kt`, `SmsSyncWorker.kt`):
+  opt-in `sms_sync` plus READ_SMS. SMS-only work is supported. One NDJSON file per
+  address and calendar month, `Sync Folder SMS/sms-<address>-<YYYY-MM>.ndjson`.
+  Android supplies the address, which can be a phone number or sender label. Missing
+  addresses use `~unknown`. The name assumes one phone backs up to the Drive folder.
+  `schemaVersion: 3` is unchanged: a header line then one `message` object per line,
+  bucketed by the device's local zone. The first run creates the new files from SMS
+  still on the device and preserves earlier monthly files and schema-2 backups.
+  Folder filters and Room records do not apply.
   Runtime disclosure, privacy policy, terms, README, and the standalone manifest
   are related consumers.
 
@@ -36,12 +39,11 @@
   workers independent, and enqueue SMS with `KEEP` so a pending or running backfill
   is not cancelled. Only the folder upload requires a selected folder.
 
-- SMS resume state is per month, not per message (`Prefs.smsMonthState`, 2026-09-22).
-  A cheap `(_ID, DATE)` scan fingerprints each month by count plus highest row ID; only
-  months whose fingerprint changed are rebuilt and re-uploaded, and state is committed
-  after each month so a cancelled run keeps finished months. This is the SMS equivalent
-  of folder sync's `FileRecord` table. `DriveClient.uploadFile` takes an optional
-  `knownFileId` to skip the name lookup, so a month costs one request, not two.
+- SMS resume state uses the `sms_file_state` preference (`Prefs.smsFileState`,
+  2026-11-23). An `(_ID, DATE, ADDRESS)` scan fingerprints each file by count and
+  highest row ID. The worker rebuilds only changed files and checkpoints after
+  each upload. It lists the Drive folder at most once per run to find files whose
+  local IDs are missing. The earlier `sms_month_state` key stays separate for rollback.
 
 - SMS additions preserve existing preference keys and folder-sync consent version 1.
   SMS consent is separate and defaults off; do not bump the shared terms gate solely
